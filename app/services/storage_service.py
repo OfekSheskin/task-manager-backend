@@ -74,3 +74,46 @@ def revoke_participant(task: models.Task, participant: models.User, client: Onta
     client = client or get_ontap_client()
     if client.share_exists(task_share_name(task.task_id)):
         client.remove_share_acl(task_share_name(task.task_id), ad_account(participant))
+
+
+WARNING_PERCENT = 80  # the folder is filling up - time to raise the limit
+CRITICAL_PERCENT = 95  # almost full - writes will start failing soon
+MB = 1024 * 1024
+
+
+def usage_level(percent_used: float) -> str:
+    if percent_used >= CRITICAL_PERCENT:
+        return "critical"
+    if percent_used >= WARNING_PERCENT:
+        return "warning"
+    return "ok"
+
+
+def task_storage(task: models.Task, client: OntapClient | None = None) -> dict | None:
+    """The storage card of one task: limit, usage, alert level and snapshots.
+    None when the task has no folder (it was never shared)."""
+    if not settings.ontap_enabled:
+        return None
+    client = client or get_ontap_client()
+    volume = task_share_name(task.task_id)
+    space = client.volume_space(volume)
+    if space is None:
+        return None
+    usable = space["used"] + space["available"]
+    percent_used = round(space["used"] / usable * 100, 1) if usable else 0.0
+    return {
+        "task_id": task.task_id,
+        "task_title": task.task_title,
+        "share_path": task_unc_path(task.task_id),
+        "limit_mb": round(space["size"] / MB),
+        "used_mb": round(space["used"] / MB, 1),
+        "available_mb": round(space["available"] / MB, 1),
+        "percent_used": percent_used,
+        "level": usage_level(percent_used),
+        "snapshots": sorted(client.list_snapshots(volume), key=lambda s: s["created_at"], reverse=True),
+    }
+
+
+def set_task_limit(task: models.Task, limit_mb: int, client: OntapClient | None = None) -> None:
+    client = client or get_ontap_client()
+    client.resize_volume(task_share_name(task.task_id), limit_mb)

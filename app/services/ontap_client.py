@@ -72,7 +72,7 @@ class OntapClient:
             "aggregates": [{"name": aggregate}],
             "size": size_mb * 1024 * 1024,
             "nas": {"path": junction_path, "security_style": "ntfs"},
-            "autosize": {"mode": "grow"},
+            "autosize": {"mode": "off"},  # the size is the task's hard limit (quota)
         })
         self._wait_for_job(response)
 
@@ -81,7 +81,32 @@ class OntapClient:
         records = self._request("GET", "/storage/volumes", params={"name": name, "svm.name": self.svm, "fields": "uuid"}).json()["records"]
         return records[0]["uuid"] if records else None
 
+    def volume_space(self, name: str) -> dict | None:
+        """size = the limit, used / available = the files' space (ONTAP keeps a
+        slice of size as snapshot reserve, so used + available is a bit under size)."""
+        records = self._request("GET", "/storage/volumes", params={
+            "name": name, "svm.name": self.svm, "fields": "space.size,space.used,space.available",
+        }).json()["records"]
+        if not records:
+            return None
+        space = records[0]["space"]
+        return {"size": space["size"], "used": space["used"], "available": space["available"]}
+
+    def resize_volume(self, name: str, size_mb: int) -> None:
+        uuid = self.volume_uuid(name)
+        if uuid is None:
+            raise OntapError(f"volume {name} not found")
+        response = self._request("PATCH", f"/storage/volumes/{uuid}", params={"return_timeout": 60}, json={"size": size_mb * 1024 * 1024})
+        self._wait_for_job(response)
+
     # --- snapshots ---
+
+    def list_snapshots(self, volume: str) -> list[dict]:
+        uuid = self.volume_uuid(volume)
+        if uuid is None:
+            return []
+        records = self._request("GET", f"/storage/volumes/{uuid}/snapshots", params={"fields": "name,create_time"}).json()["records"]
+        return [{"name": r["name"], "created_at": r["create_time"]} for r in records]
 
     def create_snapshot(self, volume: str, snapshot_name: str) -> None:
         uuid = self.volume_uuid(volume)
