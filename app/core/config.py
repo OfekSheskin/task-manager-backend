@@ -13,6 +13,19 @@ class Settings(BaseSettings):
     # The default is the local Vite dev server; a deployment sets its own site.
     cors_origins: str = "http://localhost:5173"
 
+    # ONTAP storage. Off by default, so the app still runs where the lab isn't
+    # reachable (the Vercel deploy, the Mac). Turn it on in .env on the home PC.
+    ontap_enabled: bool = False
+    ontap_host: str = "192.168.20.20"  # cluster management LIF
+    ontap_user: str = "admin"
+    ontap_password: str = ""
+    ontap_verify_ssl: bool = False  # the lab cluster uses a self-signed certificate
+    ontap_svm: str = "SVM-1"
+    ontap_aggregate: str = "aggr1"
+    ontap_domain: str = "OFEKLAB"  # AD domain the app users live in
+    ontap_cifs_server: str = "SVM1.ofeklab.local"
+    task_volume_size_mb: int = 500
+
     model_config = SettingsConfigDict(env_file=".env")
 
     @property

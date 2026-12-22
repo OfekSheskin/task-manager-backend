@@ -6,6 +6,16 @@ from app.services.task_service import get_owned_task, get_task
 from app.schemas.share_schemas import ShareCreate
 from sqlalchemy import  or_, select, and_
 from app.core.status import FriendshipStatus
+from app.services.ontap_client import OntapError
+from app.services.storage_service import grant_participant, revoke_participant
+
+
+def _storage_failed(db: Session, e: OntapError) -> HTTPException:
+    db.rollback()  # the share is saved only if the folder on ONTAP was set up too
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail=f"storage error: {e}",
+    )
 
 
 def share_task(db: Session, user: models.User,task_id:int, share:ShareCreate) -> models.User:
@@ -63,12 +73,16 @@ def share_task(db: Session, user: models.User,task_id:int, share:ShareCreate) ->
          shared_user_id = shared_user.user_id
    )
    db.add(new_share)
+   try:
+       grant_participant(task, user, shared_user)# create the task's volume + share on ONTAP (first share only) and give the user access
+   except OntapError as e:
+       raise _storage_failed(db, e)
    db.commit()
    return shared_user
 
 
 def unshare_task(db: Session, user: models.User, task_id: int, shared_user_id: int) -> None:
-    get_owned_task(db, user, task_id)#check if the task exists and user owns it. returns 404 if not.
+    task = get_owned_task(db, user, task_id)#check if the task exists and user owns it. returns 404 if not.
 
     existing_share = db.execute(
         select(models.TaskShare).where(
@@ -83,6 +97,10 @@ def unshare_task(db: Session, user: models.User, task_id: int, shared_user_id: i
             detail="task is not shared with that user",
         )
     db.delete(existing_share)
+    try:
+        revoke_participant(task, db.get(models.User, shared_user_id))# remove the user from the task's share on ONTAP
+    except OntapError as e:
+        raise _storage_failed(db, e)
     db.commit()
 
 

@@ -1,0 +1,115 @@
+"""Checks the ONTAP share logic without a real cluster: ONTAP is replaced by a fake
+that records every REST call. Run: .venv/bin/python -m unittest discover tests
+"""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.core.config import settings
+from app.services import storage_service
+from app.services.ontap_client import OntapClient, OntapError
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, body=None):
+        self.status_code = status_code
+        self._body = body or {}
+        self.text = str(self._body)
+
+    def json(self):
+        return self._body
+
+
+class FakeOntap:
+    """Pretends to be the cluster: keeps volumes, shares and ACLs in memory."""
+
+    def __init__(self):
+        self.volumes, self.shares, self.calls = set(), {}, []
+
+    def request(self, method, url, params=None, json=None, timeout=None):
+        path = url.split("/api", 1)[1]
+        self.calls.append((method, path))
+        params = params or {}
+        if path == "/svm/svms":
+            return FakeResponse(body={"records": [{"uuid": "svm-uuid"}]})
+        if path == "/storage/volumes" and method == "GET":
+            return FakeResponse(body={"num_records": int(params["name"] in self.volumes)})
+        if path == "/storage/volumes" and method == "POST":
+            self.volumes.add(json["name"])
+            return FakeResponse(201)
+        if path == "/protocols/cifs/shares" and method == "GET":
+            return FakeResponse(body={"num_records": int(params["name"] in self.shares)})
+        if path == "/protocols/cifs/shares" and method == "POST":
+            acls = {a["user_or_group"]: a["permission"] for a in json["acls"]}
+            acls["Everyone"] = "full_control"  # what ONTAP adds by default
+            self.shares[json["name"]] = acls
+            return FakeResponse(201)
+        if "/acls" in path:
+            parts = path.split("/")  # /protocols/cifs/shares/<svm>/<share>/acls[/<user>/windows]
+            share = parts[5]
+            acls = self.shares[share]
+            if method == "POST":
+                acls[json["user_or_group"]] = json["permission"]
+                return FakeResponse(201)
+            user = parts[7].replace("%5C", "\\")
+            if user not in acls:
+                return FakeResponse(404)
+            if method == "DELETE":
+                del acls[user]
+            return FakeResponse(200)
+        raise AssertionError(f"unexpected call {method} {path}")
+
+
+def make_client(fake: FakeOntap) -> OntapClient:
+    client = OntapClient("lab", "admin", "pw")
+    client.session.request = fake.request
+    return client
+
+
+owner = SimpleNamespace(user_id=1, username="ofek")
+friend = SimpleNamespace(user_id=2, username="shmuel")
+task = SimpleNamespace(task_id=7)
+
+
+@patch.object(settings, "ontap_enabled", True)
+class ShareFolderTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeOntap()
+        self.client = make_client(self.fake)
+
+    def test_first_share_creates_volume_and_share_with_right_acl(self):
+        storage_service.grant_participant(task, owner, friend, self.client)
+        self.assertIn("task_7", self.fake.volumes)
+        self.assertEqual(self.fake.shares["task_7"], {
+            "OFEKLAB\\ofek": "full_control",
+            "OFEKLAB\\shmuel": "change",
+        })  # Everyone is gone
+
+    def test_second_share_does_not_recreate_folder(self):
+        storage_service.grant_participant(task, owner, friend, self.client)
+        other = SimpleNamespace(user_id=3, username="snir")
+        storage_service.grant_participant(task, owner, other, self.client)
+        self.assertEqual(sum(1 for c in self.fake.calls if c == ("POST", "/storage/volumes")), 1)
+        self.assertEqual(self.fake.shares["task_7"]["OFEKLAB\\snir"], "change")
+
+    def test_unshare_removes_only_that_participant(self):
+        storage_service.grant_participant(task, owner, friend, self.client)
+        storage_service.revoke_participant(task, friend, self.client)
+        self.assertEqual(self.fake.shares["task_7"], {"OFEKLAB\\ofek": "full_control"})
+
+    def test_ontap_error_is_raised(self):
+        self.client.session.request = lambda *a, **k: FakeResponse(500, {"error": "boom"})
+        with self.assertRaises(OntapError):
+            storage_service.grant_participant(task, owner, friend, self.client)
+
+
+class DisabledTests(unittest.TestCase):
+    def test_nothing_is_called_when_ontap_is_off(self):
+        with patch.object(settings, "ontap_enabled", False):
+            fake = FakeOntap()
+            storage_service.grant_participant(task, owner, friend, make_client(fake))
+            self.assertEqual(fake.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
