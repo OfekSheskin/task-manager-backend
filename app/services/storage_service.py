@@ -4,7 +4,10 @@ Rules (Snir's design):
 - the folder is created the first time the owner shares the task
 - the owner gets Full Control, every participant gets Change, Everyone gets nothing
 - unsharing removes the participant from the share
+- marking a task Done takes a snapshot of its folder
 """
+from datetime import datetime
+
 from app import models
 from app.core.config import settings
 from app.services.ontap_client import OntapClient, get_ontap_client
@@ -48,6 +51,21 @@ def grant_participant(task: models.Task, owner: models.User, participant: models
     client = client or get_ontap_client()
     ensure_task_folder(task, owner, client)
     client.add_share_acl(task_share_name(task.task_id), ad_account(participant), PARTICIPANT_PERMISSION)
+
+
+def snapshot_done_task(root: models.Task, done_task: models.Task, client: OntapClient | None = None) -> str | None:
+    """Freeze the task's folder when a task is marked Done. The folder belongs to
+    the root task (only root tasks are shared), so a done subtask snapshots it too.
+    Returns the snapshot name, or None when there is nothing to snapshot."""
+    if not settings.ontap_enabled:
+        return None
+    client = client or get_ontap_client()
+    volume = task_share_name(root.task_id)
+    if not client.volume_exists(volume):
+        return None  # never shared, so it has no folder yet
+    snapshot_name = f"done_task{done_task.task_id}_{datetime.now():%Y-%m-%d_%H%M%S}"
+    client.create_snapshot(volume, snapshot_name)
+    return snapshot_name
 
 
 def revoke_participant(task: models.Task, participant: models.User, client: OntapClient | None = None) -> None:

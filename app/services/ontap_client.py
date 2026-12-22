@@ -76,6 +76,20 @@ class OntapClient:
         })
         self._wait_for_job(response)
 
+    def volume_uuid(self, name: str) -> str | None:
+        # snapshot urls are keyed by the volume's uuid, not its name
+        records = self._request("GET", "/storage/volumes", params={"name": name, "svm.name": self.svm, "fields": "uuid"}).json()["records"]
+        return records[0]["uuid"] if records else None
+
+    # --- snapshots ---
+
+    def create_snapshot(self, volume: str, snapshot_name: str) -> None:
+        uuid = self.volume_uuid(volume)
+        if uuid is None:
+            raise OntapError(f"volume {volume} not found")
+        response = self._request("POST", f"/storage/volumes/{uuid}/snapshots", params={"return_timeout": 60}, json={"name": snapshot_name})
+        self._wait_for_job(response)
+
     # --- cifs shares ---
 
     def share_exists(self, name: str) -> bool:

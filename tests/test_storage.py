@@ -25,6 +25,7 @@ class FakeOntap:
 
     def __init__(self):
         self.volumes, self.shares, self.calls = set(), {}, []
+        self.snapshots = {}  # volume -> list of snapshot names
 
     def request(self, method, url, params=None, json=None, timeout=None):
         path = url.split("/api", 1)[1]
@@ -33,7 +34,15 @@ class FakeOntap:
         if path == "/svm/svms":
             return FakeResponse(body={"records": [{"uuid": "svm-uuid"}]})
         if path == "/storage/volumes" and method == "GET":
-            return FakeResponse(body={"num_records": int(params["name"] in self.volumes)})
+            found = params["name"] in self.volumes
+            return FakeResponse(body={
+                "num_records": int(found),
+                "records": [{"uuid": "uuid-" + params["name"]}] if found else [],
+            })
+        if path.startswith("/storage/volumes/uuid-") and path.endswith("/snapshots"):
+            volume = path.split("/")[3].removeprefix("uuid-")
+            self.snapshots.setdefault(volume, []).append(json["name"])
+            return FakeResponse(201)
         if path == "/storage/volumes" and method == "POST":
             self.volumes.add(json["name"])
             return FakeResponse(201)
@@ -101,6 +110,30 @@ class ShareFolderTests(unittest.TestCase):
         self.client.session.request = lambda *a, **k: FakeResponse(500, {"error": "boom"})
         with self.assertRaises(OntapError):
             storage_service.grant_participant(task, owner, friend, self.client)
+
+
+@patch.object(settings, "ontap_enabled", True)
+class SnapshotOnDoneTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeOntap()
+        self.client = make_client(self.fake)
+
+    def test_done_task_snapshots_its_folder(self):
+        storage_service.grant_participant(task, owner, friend, self.client)
+        name = storage_service.snapshot_done_task(task, task, self.client)
+        self.assertEqual(self.fake.snapshots["task_7"], [name])
+        self.assertTrue(name.startswith("done_task7_"))
+
+    def test_done_subtask_snapshots_the_root_folder(self):
+        storage_service.grant_participant(task, owner, friend, self.client)
+        subtask = SimpleNamespace(task_id=12)
+        name = storage_service.snapshot_done_task(task, subtask, self.client)
+        self.assertEqual(self.fake.snapshots["task_7"], [name])
+        self.assertTrue(name.startswith("done_task12_"))
+
+    def test_task_without_folder_is_skipped(self):
+        self.assertIsNone(storage_service.snapshot_done_task(task, task, self.client))
+        self.assertEqual(self.fake.snapshots, {})
 
 
 class DisabledTests(unittest.TestCase):

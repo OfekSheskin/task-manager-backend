@@ -6,6 +6,8 @@ from app import models
 from app.schemas.task_schemas import TaskCreate, TaskResponse, TaskUpdate
 from app.schemas.label_schemas import LabelResponse
 from app.core.status import TaskStatus
+from app.services.ontap_client import OntapError
+from app.services.storage_service import snapshot_done_task
 
 
 def get_owned_task(db: Session, user: models.User, task_id: int) -> models.Task:
@@ -120,6 +122,7 @@ def update_task(
     db: Session, user: models.User, task_id: int, task: TaskUpdate) -> models.Task:
     existing = get_task(db, user, task_id) 
     data = task.model_dump(exclude_unset=True)
+    becomes_done = data.get("status") == TaskStatus.DONE and existing.status != TaskStatus.DONE
 
     if "status" in data:
         _apply_status_change(db, existing, data["status"])
@@ -133,6 +136,16 @@ def update_task(
     # and whether or not the caller thought to clear it.
     if existing.status != TaskStatus.CANCELLED:
         existing.cancel_reason = None
+
+    if becomes_done:
+        try:
+            snapshot_done_task(_find_root(db, existing), existing)# freeze the task's folder on ONTAP
+        except OntapError as e:
+            db.rollback()  # the task stays open if its folder couldn't be frozen
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"storage error: {e}",
+            )
 
     db.commit()
     return existing
