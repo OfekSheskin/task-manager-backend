@@ -1,7 +1,7 @@
-"""The task's network folder on ONTAP: one volume + one CIFS share per shared task.
+"""The task's network folder on ONTAP: one volume + one CIFS share per root task.
 
 Rules (Snir's design):
-- the folder is created the first time the owner shares the task
+- the folder is created together with the task, so the owner can work in it right away
 - the owner gets Full Control, every participant gets Change, Everyone gets nothing
 - unsharing removes the participant from the share
 - marking a task Done takes a snapshot of its folder
@@ -62,7 +62,7 @@ def snapshot_done_task(root: models.Task, done_task: models.Task, client: OntapC
     client = client or get_ontap_client()
     volume = task_share_name(root.task_id)
     if not client.volume_exists(volume):
-        return None  # never shared, so it has no folder yet
+        return None  # an old task, from before folders existed
     snapshot_name = f"done_task{done_task.task_id}_{datetime.now():%Y-%m-%d_%H%M%S}"
     client.create_snapshot(volume, snapshot_name)
     return snapshot_name
@@ -91,7 +91,7 @@ def usage_level(percent_used: float) -> str:
 
 def task_storage(task: models.Task, client: OntapClient | None = None) -> dict | None:
     """The storage card of one task: limit, usage, alert level and snapshots.
-    None when the task has no folder (it was never shared)."""
+    None when the task has no folder (it was created before folders existed)."""
     if not settings.ontap_enabled:
         return None
     client = client or get_ontap_client()

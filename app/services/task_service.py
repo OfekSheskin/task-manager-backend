@@ -7,7 +7,7 @@ from app.schemas.task_schemas import TaskCreate, TaskResponse, TaskUpdate
 from app.schemas.label_schemas import LabelResponse
 from app.core.status import TaskStatus
 from app.services.ontap_client import OntapError
-from app.services.storage_service import snapshot_done_task
+from app.services.storage_service import ensure_task_folder, snapshot_done_task
 
 
 def get_owned_task(db: Session, user: models.User, task_id: int) -> models.Task:
@@ -113,6 +113,18 @@ def create_task(db: Session, user: models.User, task: TaskCreate) -> models.Task
         parent_task_id=task.parent_task_id,
     )
     db.add(new_task)
+    db.flush()  # assigns new_task.task_id (the folder's name) without ending the transaction
+
+    if new_task.parent_task_id is None:  # a subtask lives inside its root task's folder
+        try:
+            ensure_task_folder(new_task, user)# create the task's volume + share on ONTAP, the creator gets full control
+        except OntapError as e:
+            db.rollback()  # no folder means no task
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"storage error: {e}",
+            )
+
     db.commit()
     db.refresh(new_task)
     return new_task

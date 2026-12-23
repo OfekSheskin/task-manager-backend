@@ -74,7 +74,7 @@ def share_task(db: Session, user: models.User,task_id:int, share:ShareCreate) ->
    )
    db.add(new_share)
    try:
-       grant_participant(task, user, shared_user)# create the task's volume + share on ONTAP (first share only) and give the user access
+       grant_participant(task, user, shared_user)# give the user access to the task's folder on ONTAP (an old task without a folder gets one here)
    except OntapError as e:
        raise _storage_failed(db, e)
    db.commit()

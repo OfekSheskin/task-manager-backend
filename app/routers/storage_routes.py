@@ -41,7 +41,7 @@ def change_storage_limit(task_id: int, update: StorageLimitUpdate, user: Current
     try:
         card = task_storage(task)
         if card is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="this task has no folder - share it first")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="this task has no folder")
         if update.limit_mb < card["used_mb"]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

@@ -73,6 +73,7 @@ class OntapClient:
             "size": size_mb * 1024 * 1024,
             "nas": {"path": junction_path, "security_style": "ntfs"},
             "autosize": {"mode": "off"},  # the size is the task's hard limit (quota)
+            "guarantee": {"type": "none"},  # thin: takes space only for real files, since every task has a volume
         })
         self._wait_for_job(response)
 
