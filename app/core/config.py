@@ -26,6 +26,15 @@ class Settings(BaseSettings):
     ontap_cifs_server: str = "SVM1.ofeklab.local"
     task_volume_size_mb: int = 500
 
+    # Active Directory. When on, registering also creates a Windows user on the
+    # domain controller. Off by default, for the same reason as ONTAP.
+    ad_enabled: bool = False
+    ad_host: str = "192.168.20.10"  # the domain controller (dc-lab)
+    ad_user: str = "Administrator"
+    ad_password: str = ""
+    ad_dns_domain: str = "ofeklab.local"
+    ad_group: str = "TaskUsers"  # every app user joins it, so permissions are given once to the group
+
     model_config = SettingsConfigDict(env_file=".env")
 
     @property

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.core.security import hash_password, create_access_token, verify_password
 from app.schemas.user_schemas import Token, UserCreate
+from app.services.ad_client import AdError, AdRejected, create_ad_user
 from app.services.label_service import create_default_labels
 
 
@@ -24,6 +25,14 @@ def register_user(db: Session, user: UserCreate) -> models.User:#function takes 
     db.add(new_user)
     db.flush()  # assigns new_user.user_id without ending the transaction
     create_default_labels(db, new_user.user_id)
+    try:
+        create_ad_user(user.username, user.password)  # the same user in Windows, so they can open their task folders
+    except AdRejected as e:
+        db.rollback()  # no Windows user means no app user either
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except AdError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"active directory error: {e}")
     db.commit()
     db.refresh(new_user)
     return new_user
